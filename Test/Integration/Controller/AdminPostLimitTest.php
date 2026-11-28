@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Yireo\AdminCheckMaxInputVars\Test\Integration\Controller;
 
+use Magento\Framework\App\Request\Http as HttpRequest;
+use Magento\Framework\App\Response\Http as HttpResponse;
 use Magento\Framework\Message\MessageInterface;
 use Magento\Framework\Serialize\Serializer\Json;
 use Magento\TestFramework\Bootstrap as TestBootstrap;
@@ -56,7 +58,7 @@ class AdminPostLimitTest extends AbstractBackendController
     {
         $this->postAccount(['firstname' => 'Too Many Vars', 'isAjax' => 'true', 'extra' => $this->getTooManyVars()]);
 
-        $data = $this->_objectManager->get(Json::class)->unserialize((string)$this->getResponse()->getBody());
+        $data = $this->_objectManager->get(Json::class)->unserialize((string)$this->getHttpResponse()->getBody());
         $this->assertTrue($data['error']);
         $this->assertStringContainsString(self::MAX_INPUT_VARS_MESSAGE, $data['message']);
         $this->assertNotSame('Too Many Vars', $this->loadCurrentUser()->getFirstName());
@@ -108,17 +110,17 @@ class AdminPostLimitTest extends AbstractBackendController
 
     public function testGetRequestIsNotChecked(): void
     {
-        $this->getRequest()->setMethod('GET')->setParams($this->getTooManyVars());
+        $this->getHttpRequest()->setMethod('GET')->setParams($this->getTooManyVars());
         $this->dispatch($this->uri);
 
-        $this->assertSame(200, $this->getResponse()->getHttpResponseCode());
+        $this->assertSame(200, $this->getHttpResponse()->getHttpResponseCode());
         $this->assertSessionMessages($this->isEmpty(), MessageInterface::TYPE_ERROR);
     }
 
     private function postAccount(array $post): void
     {
         $user = $this->loadCurrentUser();
-        $this->getRequest()->setMethod('POST')->setPostValue(array_merge([
+        $this->getHttpRequest()->setMethod('POST')->setPostValue(array_merge([
             'username' => $user->getUserName(),
             'firstname' => $user->getFirstName(),
             'lastname' => $user->getLastName(),
@@ -129,6 +131,22 @@ class AdminPostLimitTest extends AbstractBackendController
         ], $post));
 
         $this->dispatch(self::SAVE_URI);
+    }
+
+    private function getHttpRequest(): HttpRequest
+    {
+        $request = $this->getRequest();
+        $this->assertInstanceOf(HttpRequest::class, $request);
+
+        return $request;
+    }
+
+    private function getHttpResponse(): HttpResponse
+    {
+        $response = $this->getResponse();
+        $this->assertInstanceOf(HttpResponse::class, $response);
+
+        return $response;
     }
 
     private function loadCurrentUser(): User
