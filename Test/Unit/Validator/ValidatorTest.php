@@ -21,7 +21,7 @@ class ValidatorTest extends TestCase
     public function testMaxInputVarsAtLimit(): void
     {
         $this->expectException(ValidationException::class);
-        $this->expectExceptionMessage('Current value 3 is too low');
+        $this->expectExceptionMessage('Increase the PHP value "max_input_vars". Current value 3 is too low');
         $this->getValidator(3, 10)->handleMaxInputVars($this->getRequest(['a' => 1, 'b' => ['c' => 2, 'd' => 3]]));
     }
 
@@ -29,6 +29,32 @@ class ValidatorTest extends TestCase
     {
         $this->expectNotToPerformAssertions();
         $this->getValidator(0, 0)->handleMaxInputVars($this->getRequest(['a' => 1]));
+    }
+
+    public function testMaxInputVarsCountsNestedValues(): void
+    {
+        $this->expectException(ValidationException::class);
+        $this->getValidator(3, 10)->handleMaxInputVars($this->getRequest(['a' => ['b' => 1, 'c' => [2]], 'd' => 3]));
+    }
+
+    public function testEmptyPostPassesBothChecks(): void
+    {
+        $this->expectNotToPerformAssertions();
+        $validator = $this->getValidator(1, 1);
+        $validator->handleMaxInputVars($this->getRequest([]));
+        $validator->handleInputNestingLevel($this->getRequest([]));
+    }
+
+    public function testInputNestingLevelIgnoredWithoutLimit(): void
+    {
+        $this->expectNotToPerformAssertions();
+        $this->getValidator(100, 0)->handleInputNestingLevel($this->getRequest(['a' => ['b' => ['c' => 1]]]));
+    }
+
+    public function testFlatInputPassesLowestNestingLevel(): void
+    {
+        $this->expectNotToPerformAssertions();
+        $this->getValidator(100, 1)->handleInputNestingLevel($this->getRequest(['a' => 1, 'b' => 2]));
     }
 
     public function testInputNestingLevelBelowLimit(): void

@@ -6,7 +6,9 @@ namespace Yireo\AdminCheckMaxInputVars\Test\Unit\Plugin;
 
 use Magento\Backend\App\Request\BackendValidator;
 use Magento\Framework\App\ActionInterface;
+use Magento\Framework\App\Request\InvalidRequestException;
 use Magento\Framework\App\RequestInterface;
+use Magento\Framework\App\ResponseInterface;
 use PHPUnit\Framework\TestCase;
 use Yireo\AdminCheckMaxInputVars\Plugin\BackendValidatorPlugin;
 use Yireo\AdminCheckMaxInputVars\Validator\RequestValidator;
@@ -23,5 +25,26 @@ class BackendValidatorPluginTest extends TestCase
 
         (new BackendValidatorPlugin($requestValidator))
             ->afterValidate($this->createMock(BackendValidator::class), null, $request, $action);
+    }
+
+    public function testAfterValidatePassesInvalidRequestException(): void
+    {
+        $exception = new InvalidRequestException($this->createMock(ResponseInterface::class));
+        $requestValidator = $this->createMock(RequestValidator::class);
+        $requestValidator->method('validate')->willThrowException($exception);
+
+        try {
+            (new BackendValidatorPlugin($requestValidator))->afterValidate(
+                $this->createMock(BackendValidator::class),
+                null,
+                $this->createMock(RequestInterface::class),
+                $this->createMock(ActionInterface::class)
+            );
+        } catch (InvalidRequestException $caughtException) {
+            $this->assertSame($exception, $caughtException);
+            return;
+        }
+
+        $this->fail('Expected InvalidRequestException');
     }
 }

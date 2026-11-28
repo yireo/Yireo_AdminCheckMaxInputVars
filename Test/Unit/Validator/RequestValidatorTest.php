@@ -15,17 +15,50 @@ use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Controller\Result\RedirectFactory;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Yireo\AdminCheckMaxInputVars\Validator\RequestValidator;
 use Yireo\AdminCheckMaxInputVars\Validator\Validator;
 
 class RequestValidatorTest extends TestCase
 {
+    private const REFERER_URL = 'https://example.test/admin/';
+
     private const TOO_MANY_VARS = ['a' => 1, 'b' => 2, 'c' => 3];
+
+    private const TOO_DEEP = ['a' => ['b' => ['c' => 1]]];
+
+    private const TOO_MANY_VARS_AND_TOO_DEEP = ['a' => ['b' => ['c' => 1]], 'd' => 2, 'e' => 3];
+
+    private Auth&MockObject $auth;
+
+    private Json&MockObject $json;
+
+    private JsonFactory&MockObject $jsonFactory;
+
+    private Redirect&MockObject $redirectResult;
+
+    private RedirectFactory&MockObject $redirectFactory;
+
+    protected function setUp(): void
+    {
+        $this->json = $this->createMock(Json::class);
+        $this->json->method('setData')->willReturnSelf();
+        $this->jsonFactory = $this->createMock(JsonFactory::class);
+        $this->jsonFactory->method('create')->willReturn($this->json);
+
+        $this->redirectResult = $this->createMock(Redirect::class);
+        $this->redirectResult->method('setUrl')->willReturnSelf();
+        $this->redirectFactory = $this->createMock(RedirectFactory::class);
+        $this->redirectFactory->method('create')->willReturn($this->redirectResult);
+
+        $this->auth = $this->createMock(Auth::class);
+    }
 
     public function testSkipsNonHttpRequest(): void
     {
-        $this->expectNotToPerformAssertions();
+        $this->auth->expects($this->never())->method('isLoggedIn');
         $this->getRequestValidator()->validate(
             $this->createMock(RequestInterface::class),
             $this->createMock(ActionInterface::class)
@@ -34,7 +67,7 @@ class RequestValidatorTest extends TestCase
 
     public function testSkipsGetRequest(): void
     {
-        $this->expectNotToPerformAssertions();
+        $this->auth->expects($this->never())->method('isLoggedIn');
         $this->getRequestValidator()->validate(
             $this->getRequest(self::TOO_MANY_VARS, false),
             $this->createMock(ActionInterface::class)
@@ -43,8 +76,11 @@ class RequestValidatorTest extends TestCase
 
     public function testSkipsWhenNotLoggedIn(): void
     {
-        $this->expectNotToPerformAssertions();
-        $this->getRequestValidator(false)->validate(
+        $this->auth->method('isLoggedIn')->willReturn(false);
+        $this->jsonFactory->expects($this->never())->method('create');
+        $this->redirectFactory->expects($this->never())->method('create');
+
+        $this->getRequestValidator()->validate(
             $this->getRequest(self::TOO_MANY_VARS),
             $this->createMock(ActionInterface::class)
         );
@@ -52,7 +88,10 @@ class RequestValidatorTest extends TestCase
 
     public function testPassesWithinLimits(): void
     {
-        $this->expectNotToPerformAssertions();
+        $this->auth->method('isLoggedIn')->willReturn(true);
+        $this->jsonFactory->expects($this->never())->method('create');
+        $this->redirectFactory->expects($this->never())->method('create');
+
         $this->getRequestValidator()->validate(
             $this->getRequest(['a' => 1]),
             $this->createMock(ActionInterface::class)
@@ -61,37 +100,68 @@ class RequestValidatorTest extends TestCase
 
     public function testAjaxRequestReturnsJsonError(): void
     {
-        try {
-            $this->getRequestValidator()->validate(
-                $this->getRequest(self::TOO_MANY_VARS, true, true),
-                $this->createMock(ActionInterface::class)
-            );
-        } catch (InvalidRequestException $exception) {
-            $this->assertInstanceOf(Json::class, $exception->getReplaceResult());
-            $this->assertCount(1, $exception->getMessages());
-            return;
-        }
+        $this->auth->method('isLoggedIn')->willReturn(true);
+        $this->json->expects($this->once())->method('setData')->with([
+            'error' => true,
+            'message' => 'Increase the PHP value "max_input_vars". Current value 3 is too low.',
+        ]);
+        $this->redirectFactory->expects($this->never())->method('create');
 
-        $this->fail('Expected InvalidRequestException');
+        $exception = $this->getInvalidRequestException(self::TOO_MANY_VARS, true);
+        $this->assertSame($this->json, $exception->getReplaceResult());
+        $this->assertCount(1, $exception->getMessages());
     }
 
-    /**
-     * @dataProvider getActionNames
-     */
-    public function testRegularRequestIsBlockedWithRedirect(string $actionName): void
+    public function testAjaxRequestJoinsAllMessages(): void
     {
-        try {
-            $this->getRequestValidator()->validate(
-                $this->getRequest(self::TOO_MANY_VARS, true, false, $actionName),
-                $this->createMock(ActionInterface::class)
-            );
-        } catch (InvalidRequestException $exception) {
-            $this->assertInstanceOf(Redirect::class, $exception->getReplaceResult());
-            $this->assertStringContainsString('max_input_vars', (string)$exception->getMessages()[0]);
-            return;
-        }
+        $this->auth->method('isLoggedIn')->willReturn(true);
+        $this->json->expects($this->once())->method('setData')->with([
+            'error' => true,
+            'message' => 'Increase the PHP value "max_input_vars". Current value 3 is too low., '
+                . 'Increase the PHP value "max_input_nesting_level". Current value 2 is too low.',
+        ]);
 
-        $this->fail('Expected InvalidRequestException');
+        $this->getInvalidRequestException(self::TOO_MANY_VARS_AND_TOO_DEEP, true);
+    }
+
+    public function testRegularRequestIsRedirectedToReferer(): void
+    {
+        $this->auth->method('isLoggedIn')->willReturn(true);
+        $this->redirectResult->expects($this->once())->method('setUrl')->with(self::REFERER_URL);
+        $this->jsonFactory->expects($this->never())->method('create');
+
+        $exception = $this->getInvalidRequestException(self::TOO_MANY_VARS);
+        $this->assertSame($this->redirectResult, $exception->getReplaceResult());
+        $this->assertCount(1, $exception->getMessages());
+        $this->assertStringContainsString('"max_input_vars"', (string)$exception->getMessages()[0]);
+    }
+
+    public function testRegularRequestIsBlockedWhenNestedTooDeep(): void
+    {
+        $this->auth->method('isLoggedIn')->willReturn(true);
+
+        $exception = $this->getInvalidRequestException(self::TOO_DEEP);
+        $this->assertCount(1, $exception->getMessages());
+        $this->assertStringContainsString('"max_input_nesting_level"', (string)$exception->getMessages()[0]);
+    }
+
+    public function testAllFailingChecksAreReported(): void
+    {
+        $this->auth->method('isLoggedIn')->willReturn(true);
+
+        $messages = $this->getInvalidRequestException(self::TOO_MANY_VARS_AND_TOO_DEEP)->getMessages();
+        $this->assertCount(2, $messages);
+        $this->assertStringContainsString('"max_input_vars"', (string)$messages[0]);
+        $this->assertStringContainsString('"max_input_nesting_level"', (string)$messages[1]);
+    }
+
+    #[DataProvider('getActionNames')]
+    public function testActionNameDoesNotMatter(string $actionName): void
+    {
+        $this->auth->method('isLoggedIn')->willReturn(true);
+
+        $exception = $this->getInvalidRequestException(self::TOO_MANY_VARS, false, $actionName);
+        $this->assertSame($this->redirectResult, $exception->getReplaceResult());
     }
 
     public static function getActionNames(): array
@@ -99,7 +169,24 @@ class RequestValidatorTest extends TestCase
         return [['save'], ['saverole'], ['massDelete']];
     }
 
-    private function getRequestValidator(bool $loggedIn = true): RequestValidator
+    private function getInvalidRequestException(
+        array $post,
+        bool $isAjax = false,
+        string $actionName = 'save'
+    ): InvalidRequestException {
+        try {
+            $this->getRequestValidator()->validate(
+                $this->getRequest($post, true, $isAjax, $actionName),
+                $this->createMock(ActionInterface::class)
+            );
+        } catch (InvalidRequestException $exception) {
+            return $exception;
+        }
+
+        $this->fail('Expected InvalidRequestException');
+    }
+
+    private function getRequestValidator(): RequestValidator
     {
         $validator = new class extends Validator {
             protected function getMaxInputVars(): int
@@ -109,27 +196,14 @@ class RequestValidatorTest extends TestCase
 
             protected function getMaxInputNestingLevel(): int
             {
-                return 64;
+                return 2;
             }
         };
 
-        $json = $this->createMock(Json::class);
-        $json->method('setData')->willReturnSelf();
-        $jsonFactory = $this->createMock(JsonFactory::class);
-        $jsonFactory->method('create')->willReturn($json);
-
-        $redirectResult = $this->createMock(Redirect::class);
-        $redirectResult->method('setUrl')->willReturnSelf();
-        $redirectFactory = $this->createMock(RedirectFactory::class);
-        $redirectFactory->method('create')->willReturn($redirectResult);
-
         $redirect = $this->createMock(RedirectInterface::class);
-        $redirect->method('getRefererUrl')->willReturn('https://example.test/admin/');
+        $redirect->method('getRefererUrl')->willReturn(self::REFERER_URL);
 
-        $auth = $this->createMock(Auth::class);
-        $auth->method('isLoggedIn')->willReturn($loggedIn);
-
-        return new RequestValidator($validator, $jsonFactory, $redirectFactory, $redirect, $auth);
+        return new RequestValidator($validator, $this->jsonFactory, $this->redirectFactory, $redirect, $this->auth);
     }
 
     private function getRequest(
